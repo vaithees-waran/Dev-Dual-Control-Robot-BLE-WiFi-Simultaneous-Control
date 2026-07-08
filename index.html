@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>LinkX Dual Control Robot</title>
+<style>
+  :root{--bg:#0d1117; --card:#161b22; --accent:#00c9a7; --accent2:#ff4d4d; --ble:#3d8bfd;
+        --text:#e6edf3; --muted:#8b949e; --border:#2d333b;}
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  body{margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,'Segoe UI',Roboto,sans-serif; padding:14px 14px 40px; user-select:none;}
+  h1{font-size:1.25rem; margin:6px 0 2px;}
+  .sub{color:var(--muted); font-size:.8rem; margin-bottom:14px;}
+  .status-row{display:flex; gap:16px; margin-bottom:14px; flex-wrap:wrap;}
+  .status-item{display:flex; align-items:center; gap:8px; font-size:.85rem;}
+  .dot{width:12px;height:12px;border-radius:50%;background:var(--muted);transition:.3s;}
+  .dot.on{background:var(--accent); box-shadow:0 0 8px var(--accent);}
+  .dot.ble{background:var(--ble); box-shadow:0 0 8px var(--ble);}
+  .card{background:var(--card); border:1px solid var(--border); border-radius:14px; padding:14px; margin-bottom:14px;}
+  .card h2{font-size:.85rem; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:0 0 10px;}
+  .source-badge{display:inline-block; padding:6px 14px; border-radius:20px; font-weight:700; font-size:.9rem;}
+  .source-badge.wifi{background:#1f3d2c; color:var(--accent);}
+  .source-badge.ble{background:#1c2b4a; color:var(--ble);}
+  .row2{display:flex; gap:10px;}
+  .row2 button{flex:1; padding:12px; border-radius:10px; border:1px solid var(--border); background:#21262d; color:#fff; font-size:.9rem;}
+  .row2 button.active{background:var(--accent); color:#04302a; border-color:var(--accent);}
+  .pad{display:grid; grid-template-columns:repeat(3,1fr); gap:8px; max-width:320px; margin:0 auto;}
+  .pad button{padding:20px 0; font-size:1.4rem; border:none; border-radius:12px; color:#fff; background:#21262d; border:1px solid var(--border); transition:.1s;}
+  .pad button:active{transform:scale(.93); background:var(--accent); color:#04302a;}
+  .pad .stop{background:var(--accent2); grid-column:2;}
+  .log{max-height:140px; overflow-y:auto; font-size:.78rem; color:var(--muted); font-family:monospace;}
+  .log div{padding:3px 0; border-bottom:1px dashed var(--border);}
+  a.dl{color:var(--accent); font-size:.8rem; text-decoration:none;}
+</style>
+</head>
+<body>
+
+<h1>📡 LinkX Dual Control Robot</h1>
+<div class="sub">BLE + WiFi Simultaneous Control · ESP32-S3</div>
+
+<div class="status-row">
+  <div class="status-item"><div id="wsDot" class="dot"></div><span id="wsText">Connecting…</span></div>
+  <div class="status-item"><div id="bleDot" class="dot"></div><span id="bleText">BLE idle</span></div>
+</div>
+
+<div class="card">
+  <h2>Active Control Source</h2>
+  <span id="sourceBadge" class="source-badge wifi">WiFi</span>
+  <p style="color:var(--muted); font-size:.78rem; margin-top:8px;">
+    Whichever source (this dashboard or a BLE app) sends a command last becomes "active" —
+    shown here and on the onboard RGB (green = WiFi, blue = BLE).
+  </p>
+</div>
+
+<div class="card">
+  <h2>Control Lock</h2>
+  <div class="row2">
+    <button id="unlockedBtn" class="active" onclick="setLock(false)">Both Enabled</button>
+    <button id="lockedBtn" onclick="setLock(true)">WiFi Only (Lock BLE out)</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Drive (WiFi)</h2>
+  <div class="pad">
+    <div></div>
+    <button ontouchstart="hold('forward')" ontouchend="hold('stop')" onmousedown="hold('forward')" onmouseup="hold('stop')">▲</button>
+    <div></div>
+    <button ontouchstart="hold('left')" ontouchend="hold('stop')" onmousedown="hold('left')" onmouseup="hold('stop')">◀</button>
+    <button class="stop" onclick="send('stop')">■</button>
+    <button ontouchstart="hold('right')" ontouchend="hold('stop')" onmousedown="hold('right')" onmouseup="hold('stop')">▶</button>
+    <div></div>
+    <button ontouchstart="hold('backward')" ontouchend="hold('stop')" onmousedown="hold('backward')" onmouseup="hold('stop')">▼</button>
+    <div></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Event Log <a class="dl" href="/log.csv" download>Download CSV</a></h2>
+  <div id="logBox" class="log"><div>Waiting for events…</div></div>
+</div>
+
+<script>
+let ws;
+function connect(){
+  ws = new WebSocket('ws://' + location.hostname + '/ws');
+  ws.onopen = () => setDot('wsDot','wsText','on','Connected');
+  ws.onclose = () => { setDot('wsDot','wsText','','Disconnected — retrying'); setTimeout(connect,1500); };
+  ws.onerror = () => ws.close();
+  ws.onmessage = (e) => {
+    try{
+      const d = JSON.parse(e.data);
+      if(d.bleConnected !== undefined) setDot('bleDot','bleText', d.bleConnected?'ble':'', d.bleConnected?'BLE device connected':'BLE advertising');
+      if(d.source){
+        const b = document.getElementById('sourceBadge');
+        b.textContent = d.source.toUpperCase();
+        b.className = 'source-badge ' + d.source;
+      }
+      if(d.locked !== undefined) syncLock(d.locked);
+      if(d.event) addLog(d.event);
+    }catch(err){}
+  };
+}
+function setDot(dotId, textId, cls, text){
+  document.getElementById(dotId).className = 'dot' + (cls?' '+cls:'');
+  document.getElementById(textId).textContent = text;
+}
+function send(cmd, val){ if(ws && ws.readyState===1) ws.send(JSON.stringify(val!==undefined?{cmd,value:val}:{cmd})); }
+function hold(cmd){ send(cmd); }
+function setLock(state){ send('setLock', state); syncLock(state); }
+function syncLock(state){
+  document.getElementById('lockedBtn').classList.toggle('active', state);
+  document.getElementById('unlockedBtn').classList.toggle('active', !state);
+}
+function addLog(text){
+  const box = document.getElementById('logBox');
+  if(box.children[0] && box.children[0].textContent === 'Waiting for events…') box.innerHTML='';
+  const line = document.createElement('div'); line.textContent = text;
+  box.prepend(line);
+  while(box.children.length > 30) box.removeChild(box.lastChild);
+}
+connect();
+</script>
+</body>
+</html>
